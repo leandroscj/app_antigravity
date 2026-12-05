@@ -18,13 +18,17 @@ import android.widget.ProgressBar
 import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.browser.customtabs.CustomTabColorSchemeParams
+import androidx.browser.customtabs.CustomTabsClient
+import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.google.android.material.button.MaterialButton
 
 class MainActivity : AppCompatActivity() {
 
-    private lateinit var webView: WebView
+    private var webView: WebView? = null
     private lateinit var progressBar: ProgressBar
     private lateinit var errorView: View
 
@@ -44,6 +48,14 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+
+        // Google blocks OAuth in embedded WebViews ("Este navegador pode não ser seguro").
+        // Use Chrome Custom Tabs when available so Google Sign-In works seamlessly.
+        if (savedInstanceState == null && launchInCustomTab()) {
+            finish()
+            return
+        }
+
         setContentView(R.layout.activity_main)
 
         val rootContainer = findViewById<View>(R.id.root_container)
@@ -55,26 +67,27 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        webView = findViewById(R.id.webview)
+        val wv = findViewById<WebView>(R.id.webview)
+        webView = wv
         progressBar = findViewById(R.id.progress_bar)
         errorView = findViewById(R.id.error_view)
 
         findViewById<MaterialButton>(R.id.retry_button).setOnClickListener {
             errorView.visibility = View.GONE
-            webView.visibility = View.VISIBLE
-            if (webView.url.isNullOrBlank()) {
-                webView.loadUrl(UrlPolicy.HOME_URL)
+            wv.visibility = View.VISIBLE
+            if (wv.url.isNullOrBlank()) {
+                wv.loadUrl(UrlPolicy.HOME_URL)
             } else {
-                webView.reload()
+                wv.reload()
             }
         }
 
-        configureWebView()
+        configureWebView(wv)
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (webView.canGoBack()) {
-                    webView.goBack()
+                if (wv.canGoBack()) {
+                    wv.goBack()
                 } else {
                     isEnabled = false
                     onBackPressedDispatcher.onBackPressed()
@@ -83,22 +96,45 @@ class MainActivity : AppCompatActivity() {
         })
 
         if (savedInstanceState != null) {
-            webView.restoreState(savedInstanceState)
+            wv.restoreState(savedInstanceState)
         } else {
-            webView.loadUrl(UrlPolicy.HOME_URL)
+            wv.loadUrl(UrlPolicy.HOME_URL)
+        }
+    }
+
+    private fun launchInCustomTab(): Boolean {
+        val packageName = CustomTabsClient.getPackageName(this, null) ?: return false
+        val surfaceColor = ContextCompat.getColor(this, R.color.surface_bg)
+        val colorParams = CustomTabColorSchemeParams.Builder()
+            .setToolbarColor(surfaceColor)
+            .setNavigationBarColor(surfaceColor)
+            .build()
+
+        val customTabsIntent = CustomTabsIntent.Builder()
+            .setDefaultColorSchemeParams(colorParams)
+            .setColorScheme(CustomTabsIntent.COLOR_SCHEME_DARK)
+            .setUrlBarHidingEnabled(true)
+            .setShowTitle(false)
+            .build()
+
+        customTabsIntent.intent.setPackage(packageName)
+        return try {
+            customTabsIntent.launchUrl(this, Uri.parse(UrlPolicy.HOME_URL))
+            true
+        } catch (_: Exception) {
+            false
         }
     }
 
     @SuppressLint("SetJavaScriptEnabled")
-    private fun configureWebView() {
+    private fun configureWebView(wv: WebView) {
         val cookieManager = CookieManager.getInstance()
         cookieManager.setAcceptCookie(true)
-        cookieManager.setAcceptThirdPartyCookies(webView, true)
+        cookieManager.setAcceptThirdPartyCookies(wv, true)
 
-        webView.settings.apply {
+        wv.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            databaseEnabled = true
             loadsImagesAutomatically = true
             useWideViewPort = true
             loadWithOverviewMode = true
@@ -106,10 +142,12 @@ class MainActivity : AppCompatActivity() {
             setSupportMultipleWindows(false)
             mediaPlaybackRequiresUserGesture = false
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
-            userAgentString = userAgentString.replace("; wv)", ")")
+            userAgentString = userAgentString
+                .replace("; wv)", ")")
+                .replace("Version/4.0 ", "")
         }
 
-        webView.webChromeClient = object : WebChromeClient() {
+        wv.webChromeClient = object : WebChromeClient() {
             override fun onProgressChanged(view: WebView?, newProgress: Int) {
                 if (newProgress < 100) {
                     progressBar.visibility = View.VISIBLE
@@ -142,7 +180,7 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        webView.webViewClient = object : WebViewClient() {
+        wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -171,7 +209,7 @@ class MainActivity : AppCompatActivity() {
             ) {
                 if (request?.isForMainFrame == true) {
                     progressBar.visibility = View.GONE
-                    webView.visibility = View.GONE
+                    wv.visibility = View.GONE
                     errorView.visibility = View.VISIBLE
                 }
             }
@@ -180,11 +218,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
-        webView.saveState(outState)
+        webView?.saveState(outState)
     }
 
     override fun onDestroy() {
-        webView.destroy()
+        webView?.destroy()
         super.onDestroy()
     }
 }
