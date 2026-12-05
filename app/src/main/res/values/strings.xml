@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Antigravity</string>
+    <string name="error_title">Não foi possível carregar</string>
+    <string name="error_subtitle">Verifique sua conexão com a internet e tente novamente.</string>
+    <string name="retry_button">Recarregar</string>
+</resources>

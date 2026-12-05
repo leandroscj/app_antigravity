@@ -1,0 +1,162 @@
+name: Android CI/CD (GitFlow)
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - feature
+      - 'feature/**'
+  pull_request:
+    branches:
+      - main
+      - develop
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  build:
+    name: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Build Debug APK & Run Unit Tests
+        run: gradle :app:assembleDebug :app:testDebugUnitTest
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: antigravity-debug-apk
+          path: app/build/outputs/apk/debug/*.apk
+
+  auto-pr-to-develop:
+    name: Auto PR to develop
+    needs: build
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/feature' || startsWith(github.ref, 'refs/heads/feature/'))
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Open PR to develop if none exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          BRANCH="${{ github.ref_name }}"
+          EXISTING=$(gh pr list --base develop --head "$BRANCH" --state open --json number --jq 'length')
+          if [ "$EXISTING" -eq 0 ]; then
+            gh pr create \
+              --base develop \
+              --head "$BRANCH" \
+              --title "feat: merge $BRANCH into develop" \
+              --body "Pull request automático aberto após build e testes passarem na branch \`$BRANCH\`."
+          else
+            echo "PR já existe para $BRANCH -> develop."
+          fi
+
+  auto-release-from-develop:
+    name: Auto Release from develop
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Create release branch and PR to main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git fetch origin main --tags
+          AHEAD=$(git rev-list --count origin/main..HEAD)
+          if [ "$AHEAD" -eq 0 ]; then
+            echo "develop não está à frente de main. Nenhuma release necessária."
+            exit 0
+          fi
+
+          OPEN_RELEASE_PRS=$(gh pr list --base main --state open --json headRefName --jq '[.[] | select(.headRefName | startswith("release/"))] | length')
+          if [ "$OPEN_RELEASE_PRS" -gt 0 ]; then
+            echo "Já existe um PR de release aberto para main."
+            exit 0
+          fi
+
+          LATEST_TAG=$(git tag -l 'v*' --sort=-v:refname | head -n1 || true)
+          if [ -z "$LATEST_TAG" ]; then
+            NEXT_VERSION="0.1.0"
+          else
+            CLEAN_VER="${LATEST_TAG#v}"
+            MAJOR=$(echo "$CLEAN_VER" | cut -d. -f1)
+            MINOR=$(echo "$CLEAN_VER" | cut -d. -f2)
+            NEXT_MINOR=$((MINOR + 1))
+            NEXT_VERSION="${MAJOR}.${NEXT_MINOR}.0"
+          fi
+
+          RELEASE_BRANCH="release/v${NEXT_VERSION}"
+
+          CURRENT_CODE=$(grep -E 'versionCode\s*=\s*[0-9]+' app/build.gradle.kts | head -n1 | grep -oE '[0-9]+')
+          NEXT_CODE=$((CURRENT_CODE + 1))
+
+          sed -i -E "s/versionCode\s*=\s*[0-9]+/versionCode = ${NEXT_CODE}/" app/build.gradle.kts
+          sed -i -E "s/versionName\s*=\s*\"[^\"]+\"/versionName = \"${NEXT_VERSION}\"/" app/build.gradle.kts
+
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          git checkout -b "$RELEASE_BRANCH"
+          git add app/build.gradle.kts
+          git commit -m "chore(release): prepare v${NEXT_VERSION} (versionCode ${NEXT_CODE})"
+          git push origin "$RELEASE_BRANCH"
+
+          gh pr create \
+            --base main \
+            --head "$RELEASE_BRANCH" \
+            --title "release: v${NEXT_VERSION}" \
+            --body "Release automática v${NEXT_VERSION} (versionCode ${NEXT_CODE}) gerada a partir de \`develop\`."
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Download Debug APK
+        uses: actions/download-artifact@v4
+        with:
+          name: antigravity-debug-apk
+          path: artifacts
+
+      - name: Create GitHub Release with APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION=$(grep -E 'versionName\s*=\s*"[^"]+"' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          TAG="v${VERSION}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG já existe."
+            exit 0
+          fi
+          gh release create "$TAG" artifacts/*.apk \
+            --title "$TAG" \
+            --generate-notes
